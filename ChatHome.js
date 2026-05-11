@@ -14,13 +14,15 @@ import {
 } from "firebase/firestore";
 import { useEffect, useState } from "react";
 import {
+  ActivityIndicator,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  View
+  View,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context"; // Optimized for Mobile
 import { auth, db } from "./firebaseConfig";
 import { themes, useTheme } from "./ThemeContext";
 
@@ -30,17 +32,18 @@ export default function ChatHome({ navigation }) {
   const [requests, setRequests] = useState([]);
   const [joinGroupName, setJoinGroupName] = useState("");
   const [myNickname, setMyNickname] = useState("");
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     const user = auth.currentUser;
     if (!user) return;
 
-    // 1. Get My Nickname for Join Requests
+    // 1. Get My Nickname from Firestore Profile
     getDoc(doc(db, "users", user.uid)).then((s) =>
       setMyNickname(s.data()?.nickname || "User"),
     );
 
-    // 2. Listen for Groups I am a member of
+    // 2. Listen for Groups where I am a member
     const qGroups = query(
       collection(db, "groups"),
       where("members", "array-contains", user.uid),
@@ -49,7 +52,7 @@ export default function ChatHome({ navigation }) {
       setGroups(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
 
-    // 3. Listen for Pending Join Requests (Only if I am an Admin)
+    // 3. Listen for Join Requests (Only visible to Admins)
     const qReqs = query(
       collection(db, "joinRequests"),
       where("adminId", "==", user.uid),
@@ -68,14 +71,11 @@ export default function ChatHome({ navigation }) {
     signOut(auth).then(() => navigation.replace("Login"));
   };
 
-  // ADMIN LOGIC: Approve a user to join the group
   const approveUser = async (req) => {
     try {
-      // Add user to the group members array
       await updateDoc(doc(db, "groups", req.groupId), {
         members: arrayUnion(req.userId),
       });
-      // Delete the request document
       await deleteDoc(doc(db, "joinRequests", req.id));
       alert("User Approved!");
     } catch (e) {
@@ -83,18 +83,19 @@ export default function ChatHome({ navigation }) {
     }
   };
 
-  // USER LOGIC: Request to join a group by name
   const handleJoinRequest = async () => {
-    if (!joinGroupName) return;
+    if (!joinGroupName.trim()) return;
+    setLoading(true);
     try {
       const q = query(
         collection(db, "groups"),
-        where("name", "==", joinGroupName),
+        where("name", "==", joinGroupName.trim()),
       );
       const snap = await getDocs(q);
 
       if (snap.empty) {
-        alert("Group not found! Make sure the name is exact.");
+        alert("Group not found! Make sure the name is exactly correct.");
+        setLoading(false);
         return;
       }
 
@@ -103,10 +104,10 @@ export default function ChatHome({ navigation }) {
 
       if (groupData.members.includes(auth.currentUser.uid)) {
         alert("You are already in this group!");
+        setLoading(false);
         return;
       }
 
-      // Create request for Admin
       await addDoc(collection(db, "joinRequests"), {
         groupId: groupDoc.id,
         groupName: groupData.name,
@@ -115,29 +116,39 @@ export default function ChatHome({ navigation }) {
         userNickname: myNickname,
       });
 
-      alert("Request sent to Admin!");
+      alert("Request sent! The Admin must approve you.");
       setJoinGroupName("");
     } catch (e) {
       alert(e.message);
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.bg }]}>
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.bg }]}>
       {/* HEADER */}
       <View style={styles.header}>
-        <Text style={[styles.title, { color: theme.primary }]}>
-          DEAD-CHAT HUB
-        </Text>
-        <TouchableOpacity onPress={handleLogout}>
+        <View>
+          <Text style={[styles.title, { color: theme.primary }]}>
+            DEAD-CHAT
+          </Text>
+          <Text style={{ color: "#888", fontSize: 12 }}>
+            Logged in as: {myNickname}
+          </Text>
+        </View>
+        <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn}>
           <Text style={{ color: "#FF4444", fontWeight: "bold" }}>LOGOUT</Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: 30 }}
+      >
         {/* THEME PICKER */}
-        <Text style={{ color: theme.text, marginBottom: 10 }}>
-          Select Theme:
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
+          Choose Theme
         </Text>
         <View style={styles.themeRow}>
           {Object.values(themes).map((t) => (
@@ -146,16 +157,14 @@ export default function ChatHome({ navigation }) {
               onPress={() => setTheme(t)}
               style={[styles.themeBtn, { backgroundColor: t.primary }]}
             >
-              <Text style={{ fontSize: 10, fontWeight: "bold", color: "#000" }}>
-                {t.name}
-              </Text>
+              <Text style={styles.themeBtnText}>{t.name}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
-        {/* ADMIN SECTION: PENDING APPROVALS */}
+        {/* ADMIN: PENDING REQUESTS */}
         {requests.length > 0 && (
-          <View style={[styles.adminPanel, { borderColor: theme.primary }]}>
+          <View style={[styles.adminCard, { borderColor: theme.primary }]}>
             <Text
               style={{
                 color: theme.primary,
@@ -163,15 +172,21 @@ export default function ChatHome({ navigation }) {
                 marginBottom: 10,
               }}
             >
-              PENDING APPROVALS (Admin)
+              PENDING APPROVALS
             </Text>
             {requests.map((req) => (
-              <View key={req.id} style={styles.reqCard}>
+              <View key={req.id} style={styles.reqRow}>
                 <Text style={{ color: "#FFF", flex: 1 }}>
                   {req.userNickname} → {req.groupName}
                 </Text>
-                <TouchableOpacity onPress={() => approveUser(req)}>
-                  <Text style={{ color: theme.primary, fontWeight: "bold" }}>
+                <TouchableOpacity
+                  onPress={() => approveUser(req)}
+                  style={[
+                    styles.approveBtn,
+                    { backgroundColor: theme.primary },
+                  ]}
+                >
+                  <Text style={{ fontWeight: "bold", fontSize: 12 }}>
                     APPROVE
                   </Text>
                 </TouchableOpacity>
@@ -180,30 +195,47 @@ export default function ChatHome({ navigation }) {
           </View>
         )}
 
-        {/* JOIN GROUP SECTION */}
-        <View style={[styles.inputGroup, { backgroundColor: theme.secondary }]}>
+        {/* JOIN GROUP INPUT */}
+        <View
+          style={[styles.joinContainer, { backgroundColor: theme.secondary }]}
+        >
           <TextInput
-            style={{ color: theme.text, flex: 1, height: 40 }}
-            placeholder="Type Group Name to Join..."
-            placeholderTextColor="#888"
+            style={[styles.input, { color: theme.text }]}
+            placeholder="Search Group Name..."
+            placeholderTextColor="#666"
             value={joinGroupName}
             onChangeText={setJoinGroupName}
           />
-          <TouchableOpacity onPress={handleJoinRequest} style={styles.joinBtn}>
-            <Text style={{ color: theme.primary, fontWeight: "bold" }}>
-              JOIN
-            </Text>
+          <TouchableOpacity onPress={handleJoinRequest} disabled={loading}>
+            {loading ? (
+              <ActivityIndicator size="small" color={theme.primary} />
+            ) : (
+              <Text
+                style={{
+                  color: theme.primary,
+                  fontWeight: "bold",
+                  paddingHorizontal: 10,
+                }}
+              >
+                JOIN
+              </Text>
+            )}
           </TouchableOpacity>
         </View>
 
-        {/* GROUPS LIST */}
-        <Text style={[styles.subtitle, { color: theme.text }]}>
+        {/* LIST OF GROUPS */}
+        <Text style={[styles.sectionTitle, { color: theme.text }]}>
           Your Groups
         </Text>
+        {groups.length === 0 && (
+          <Text style={{ color: "#555", textAlign: "center", marginTop: 20 }}>
+            You haven't joined any groups yet.
+          </Text>
+        )}
         {groups.map((item) => (
           <TouchableOpacity
             key={item.id}
-            style={[styles.groupItem, { backgroundColor: theme.secondary }]}
+            style={[styles.groupCard, { backgroundColor: theme.secondary }]}
             onPress={() =>
               navigation.navigate("ChatScreen", {
                 groupId: item.id,
@@ -211,7 +243,7 @@ export default function ChatHome({ navigation }) {
               })
             }
           >
-            <View>
+            <View style={{ flex: 1 }}>
               <Text
                 style={{ color: theme.text, fontWeight: "bold", fontSize: 18 }}
               >
@@ -221,7 +253,9 @@ export default function ChatHome({ navigation }) {
                 Admin: {item.adminNickname}
               </Text>
             </View>
-            <Text style={{ color: theme.primary }}>Open →</Text>
+            <Text style={{ color: theme.primary, fontWeight: "bold" }}>
+              OPEN →
+            </Text>
           </TouchableOpacity>
         ))}
 
@@ -233,67 +267,75 @@ export default function ChatHome({ navigation }) {
           <Text style={styles.createBtnText}>+ CREATE NEW GROUP</Text>
         </TouchableOpacity>
       </ScrollView>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, padding: 20, paddingTop: 50 },
+  container: { flex: 1, paddingHorizontal: 20 },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 20,
+    paddingVertical: 20,
   },
-  title: { fontSize: 24, fontWeight: "bold" },
+  title: { fontSize: 28, fontWeight: "900", letterSpacing: -1 },
+  logoutBtn: { padding: 5 },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: "bold",
+    marginBottom: 12,
+    marginTop: 10,
+  },
   themeRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    marginBottom: 20,
+    marginBottom: 25,
   },
   themeBtn: {
-    padding: 10,
-    borderRadius: 8,
-    width: "30%",
+    paddingVertical: 10,
+    borderRadius: 10,
+    width: "31%",
     alignItems: "center",
   },
-  adminPanel: {
+  themeBtnText: { fontSize: 11, fontWeight: "bold", color: "#000" },
+  adminCard: {
     padding: 15,
-    borderRadius: 10,
+    borderRadius: 12,
     backgroundColor: "#1A1A1A",
     borderWidth: 1,
-    marginBottom: 20,
+    marginBottom: 25,
   },
-  reqCard: {
+  reqRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    paddingVertical: 8,
+    alignItems: "center",
+    paddingVertical: 10,
     borderTopWidth: 0.5,
     borderTopColor: "#333",
   },
-  inputGroup: {
+  approveBtn: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6 },
+  joinContainer: {
     flexDirection: "row",
-    borderRadius: 10,
+    borderRadius: 15,
     paddingHorizontal: 15,
     alignItems: "center",
-    marginBottom: 20,
+    marginBottom: 30,
+    height: 50,
   },
-  joinBtn: { padding: 10 },
-  subtitle: { fontSize: 18, fontWeight: "bold", marginBottom: 15 },
-  groupItem: {
+  input: { flex: 1, fontSize: 16 },
+  groupCard: {
     padding: 20,
-    borderRadius: 12,
+    borderRadius: 15,
     marginBottom: 12,
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
   },
   createBtn: {
     padding: 18,
-    borderRadius: 12,
+    borderRadius: 15,
     alignItems: "center",
-    marginTop: 10,
-    marginBottom: 40,
+    marginTop: 20,
   },
   createBtnText: { color: "#000", fontWeight: "bold", fontSize: 16 },
 });
